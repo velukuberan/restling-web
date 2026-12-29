@@ -101,6 +101,19 @@ export function LoginPage() {
           </p>
         )}
 
+        {!error && endReason === "password-changed" && (
+          <p role="status" className="rounded-md border border-ok/40 bg-ok/10 px-3 py-2 text-ok">
+            Your password has been changed successfully. Please sign in using your new password.
+          </p>
+        )}
+
+        {!error && endReason === "password-change-unconfirmed" && (
+          <p role="status" className="rounded-md border border-line bg-surface-2 px-3 py-2 text-warn">
+            We could not confirm whether your password was changed. Try signing in with your new password. If it was not
+            changed, use your previous password.
+          </p>
+        )}
+
         {error && (
           <p role="alert" className="text-xs text-err">
             {error}
