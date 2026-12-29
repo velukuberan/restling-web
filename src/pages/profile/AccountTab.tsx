@@ -1,91 +1,148 @@
 import { type FormEvent, useState } from "react";
-import { useAuth } from "../../auth/AuthContext";
+import { type User, useAuth } from "../../auth/AuthContext";
 import { Button } from "../../components/forms/Button";
 import { Field } from "../../components/forms/Field";
 import { Section } from "../../components/Section";
+import { errorMessage } from "../../lib/format";
 
-export function AccountTab() {
-  const { user, updateProfile } = useAuth();
+function PersonalDetails({ user }: { user: User }) {
+  const { updateProfile, pendingProfileChanges } = useAuth();
+
+  // Null represents an unmodified field that follows the current user profile.
+  const [displayNameDraft, setDisplayNameDraft] = useState<string | null>(null);
+  const [jobTitleDraft, setJobTitleDraft] = useState<string | null>(null);
+
   const [saved, setSaved] = useState("");
-  const [passwordError, setPasswordError] = useState("");
+  const [error, setError] = useState("");
 
-  if (!user) return null;
+  const [displayNameError, setDisplayNameError] = useState("");
+  const [jobTitleError, setJobTitleError] = useState("");
 
-  const onSaveDetails = (event: FormEvent<HTMLFormElement>) => {
+  const saving = pendingProfileChanges !== null;
+
+  const displayName = pendingProfileChanges
+    ? pendingProfileChanges.display_name
+    : (displayNameDraft ?? user.display_name);
+
+  const jobTitle = pendingProfileChanges
+    ? (pendingProfileChanges.job_title ?? "")
+    : (jobTitleDraft ?? user.job_title ?? "");
+
+  const onSaveDetails = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    updateProfile({
-      display_name: String(form.get("display_name")).trim() || user.display_name,
-      job_title: String(form.get("job_title")).trim() || null,
-    });
-    setSaved("Details saved.");
-  };
 
-  // Fake: only checks that the two new passwords match.
-  const onChangePassword = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const formEl = event.currentTarget;
-    const form = new FormData(formEl);
-    if (String(form.get("new")) !== String(form.get("confirm"))) {
-      setPasswordError("New passwords don't match.");
+    if (saving) return;
+
+    setSaved("");
+    setError("");
+    setDisplayNameError("");
+    setJobTitleError("");
+
+    const normalizedName = displayName.trim();
+    const normalizedJobTitle = jobTitle.trim();
+
+    if (!normalizedName) {
+      setDisplayNameError("Display name is required.");
       return;
     }
-    setPasswordError("");
-    formEl.reset();
-    setSaved("Password changed.");
+
+    if (Array.from(normalizedName).length > 150) {
+      setDisplayNameError("Display name must not exceed 150 characters.");
+      return;
+    }
+
+    if (Array.from(normalizedJobTitle).length > 100) {
+      setJobTitleError("Job title must not exceed 100 characters.");
+      return;
+    }
+
+    try {
+      await updateProfile({
+        display_name: normalizedName,
+        job_title: normalizedJobTitle || null,
+      });
+
+      // Discard local drafts and follow the confirmed server profile.
+      setDisplayNameDraft(null);
+      setJobTitleDraft(null);
+
+      setSaved("Details saved successfully.");
+    } catch (err) {
+      setError(errorMessage(err));
+    }
   };
 
   return (
+    <Section title="Personal details" description="Manage your display name and job title.">
+      <form onSubmit={onSaveDetails} noValidate className="space-y-4" aria-busy={saving}>
+        {saved && (
+          <p role="status" className="rounded-md border border-ok/40 bg-ok/10 px-3 py-2 text-ok">
+            {saved}
+          </p>
+        )}
+
+        {error && (
+          <p role="alert" className="rounded-md border border-err/40 bg-err/10 px-3 py-2 text-err">
+            {error}
+          </p>
+        )}
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            label="Display name"
+            name="display_name"
+            value={displayName}
+            autoComplete="name"
+            required
+            disabled={saving}
+            error={displayNameError}
+            onChange={(event) => {
+              setDisplayNameDraft(event.target.value);
+              setDisplayNameError("");
+              setSaved("");
+              setError("");
+            }}
+          />
+
+          <Field
+            label="Job title"
+            name="job_title"
+            value={jobTitle}
+            autoComplete="organization-title"
+            disabled={saving}
+            error={jobTitleError}
+            onChange={(event) => {
+              setJobTitleDraft(event.target.value);
+              setJobTitleError("");
+              setSaved("");
+              setError("");
+            }}
+          />
+
+          <Field label="Email" name="email" type="email" value={user.email} readOnly className="sm:col-span-2" />
+        </div>
+
+        <div className="flex justify-end">
+          <Button type="submit" disabled={saving}>
+            {saving ? "Saving…" : "Save changes"}
+          </Button>
+        </div>
+      </form>
+    </Section>
+  );
+}
+
+export function AccountTab() {
+  const { user } = useAuth();
+
+  if (!user) return null;
+
+  return (
     <div className="space-y-5">
-      {saved && (
-        <p role="status" className="rounded-md border border-ok/40 bg-ok/10 px-3 py-2 text-ok">
-          {saved}
-        </p>
-      )}
+      <PersonalDetails key={user.id} user={user} />
 
-      <Section
-        title="Personal details"
-        description="Your display name and job title. Email can only be changed by an administrator."
-      >
-        {/* key: reset the inputs when the saved user changes */}
-        <form key={`${user.display_name}|${user.job_title}`} onSubmit={onSaveDetails} className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Display name" name="display_name" defaultValue={user.display_name} autoComplete="name" />
-            <Field label="Job title" name="job_title" defaultValue={user.job_title ?? ""} />
-            <Field
-              label="Email"
-              name="email"
-              type="email"
-              defaultValue={user.email}
-              readOnly
-              className="sm:col-span-2"
-            />
-          </div>
-          <div className="flex justify-end">
-            <Button type="submit">Save changes</Button>
-          </div>
-        </form>
-      </Section>
-
-      <Section title="Change password" description="Use at least 8 characters.">
-        <form onSubmit={onChangePassword} className="space-y-4">
-          <Field label="Current password" name="current" type="password" autoComplete="current-password" />
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="New password" name="new" type="password" autoComplete="new-password" minLength={8} />
-            <Field
-              label="Confirm new password"
-              name="confirm"
-              type="password"
-              autoComplete="new-password"
-              error={passwordError}
-            />
-          </div>
-          <div className="flex justify-end">
-            <Button type="submit" variant="secondary">
-              Update password
-            </Button>
-          </div>
-        </form>
+      <Section title="Change password">
+        <p className="text-fg-subtle">Password changes are not available yet.</p>
       </Section>
     </div>
   );

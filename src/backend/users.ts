@@ -14,8 +14,22 @@ export type UserDetail = {
   password_reset_required: boolean;
 };
 
+/** Fields a user is permitted to update on their own profile. */
+export type ProfileChanges = Pick<UserDetail, "display_name" | "job_title">;
+
 export async function getMe(): Promise<UserDetail> {
   const { data } = await authRequest<{ data: UserDetail }>("/api/v1/users/me");
+
+  return data;
+}
+
+/** Update the authenticated user's personal details. */
+export async function updateMyProfile(changes: ProfileChanges): Promise<UserDetail> {
+  const { data } = await authRequest<{ data: UserDetail }>("/api/v1/users/me", {
+    method: "PATCH",
+    body: changes,
+  });
+
   return data;
 }
 
@@ -36,31 +50,54 @@ export type UserSession = {
 };
 
 /** Matches PaginationDetail. */
-export type Pagination = { limit: number; offset: number; total: number };
+export type Pagination = {
+  limit: number;
+  offset: number;
+  total: number;
+};
 
-export type SessionsPage = { data: UserSession[]; pagination: Pagination };
+export type SessionsPage = {
+  data: UserSession[];
+  pagination: Pagination;
+};
 
-/** Current and past sessions of the signed-in user. limit 1–100 (server default 25). */
+/** Current and past sessions of the signed-in user. */
 export async function listMySessions(
   params: { limit?: number; offset?: number; status?: SessionStatus } = {},
 ): Promise<SessionsPage> {
   const query = new URLSearchParams();
-  if (params.limit !== undefined) query.set("limit", String(params.limit));
-  if (params.offset !== undefined) query.set("offset", String(params.offset));
-  if (params.status) query.set("status", params.status);
+
+  if (params.limit !== undefined) {
+    query.set("limit", String(params.limit));
+  }
+
+  if (params.offset !== undefined) {
+    query.set("offset", String(params.offset));
+  }
+
+  if (params.status) {
+    query.set("status", params.status);
+  }
+
   const suffix = query.size > 0 ? `?${query}` : "";
+
   return authRequest<SessionsPage>(`/api/v1/users/me/sessions${suffix}`);
 }
 
 /** Sign out one session (its history is kept). */
 export async function revokeMySession(sessionId: string): Promise<void> {
-  await authRequest<void>(`/api/v1/users/me/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+  await authRequest<void>(`/api/v1/users/me/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "DELETE",
+  });
 }
 
-/** Sign out every session except this one. Returns how many were signed out. */
+/** Sign out every session except this one. */
 export async function revokeMyOtherSessions(): Promise<number> {
-  const { data } = await authRequest<{ data: { revoked_count: number } }>("/api/v1/users/me/sessions/revoke-others", {
+  const { data } = await authRequest<{
+    data: { revoked_count: number };
+  }>("/api/v1/users/me/sessions/revoke-others", {
     method: "POST",
   });
+
   return data.revoked_count;
 }
