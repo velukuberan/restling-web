@@ -5,8 +5,9 @@ import { type EndReason, getTokens, SessionExpiredError, setSession, subscribe, 
 import { getMe, type UserDetail } from "../backend/users";
 
 /**
- * Sign-in talks to the Restling Server; the session layer (backend/session.ts) keeps it alive with the refresh token.
- * Register and profile updates are still fake: the server has no endpoints for them yet in this UI.
+ * Sign-in and session recovery talk to Restling Server.
+ * The session layer (backend/session.ts) maintains the authenticated session.
+ * Profile updates are still local-only in this UI.
  */
 export type User = UserDetail;
 
@@ -21,12 +22,17 @@ export type AuthStatus = "loading" | "authenticated" | "anonymous" | "offline";
 type AuthContextValue = {
   status: AuthStatus;
   user: User | null;
+
   /** Set when the session ended on its own (e.g. "expired"), so the login page can say why. */
   endReason: EndReason | null;
+
   signIn: (email: string, password: string) => Promise<void>;
+  recoverSession: (recoveryToken: string, sessionId: string) => Promise<void>;
   signOut: () => Promise<void>;
+
   /** Try again to confirm the saved session (from the offline screen). */
   retry: () => void;
+
   /** Fake for now: updates the local copy only. */
   updateProfile: (changes: Pick<User, "display_name" | "job_title">) => void;
 };
@@ -37,6 +43,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [status, setStatus] = useState<AuthStatus>(() => (getTokens() ? "loading" : "anonymous"));
   const [endReason, setEndReason] = useState<EndReason | null>(null);
+
   const statusRef = useRef(status);
   statusRef.current = status;
 
@@ -46,14 +53,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStatus("anonymous");
       return;
     }
+
     setStatus("loading");
+
     try {
-      setUser(await getMe()); // refreshes first if the access token has expired
+      setUser(await getMe());
       setEndReason(null);
       setStatus("authenticated");
     } catch (error) {
-      if (error instanceof SessionExpiredError) return; // the session listener below already signed us out
-      // Server unreachable or failing: keep the tokens, the session may still be perfectly valid.
+      if (error instanceof SessionExpiredError) return;
+
+      // Keep the tokens when the server is unreachable.
       setStatus("offline");
     }
   }, []);
@@ -61,34 +71,66 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Startup, plus: follow session changes made by the session layer or by another tab.
   useEffect(() => {
     void loadSession();
+
     return subscribe((tokens, reason, external) => {
       if (!tokens) {
         setUser(null);
         setStatus("anonymous");
-        if (reason === "expired") setEndReason("expired");
+
+        if (reason === "expired") {
+          setEndReason("expired");
+        }
+
         return;
       }
-      // Signed in from another tab while this one was signed out: pick that session up.
-      if (external && statusRef.current === "anonymous") void loadSession();
+
+      // Signed in from another tab while this one was signed out.
+      if (external && statusRef.current === "anonymous") {
+        void loadSession();
+      }
     });
   }, [loadSession]);
 
-  const signIn = useCallback(async (email: string, password: string) => {
-    setSession(toTokens(await auth.login(email, password)));
+  /** Establish an authenticated session after login or session recovery. */
+  const establishSession = useCallback(async (data: auth.LoginTokenData) => {
+    setSession(toTokens(data));
+
     try {
       setUser(await getMe());
     } catch (error) {
-      setSession(null); // don't keep half a session
+      setSession(null);
       throw error;
     }
+
     setEndReason(null);
     setStatus("authenticated");
   }, []);
 
+  /** Authenticate using email and password. */
+  const signIn = useCallback(
+    async (email: string, password: string) => {
+      const data = await auth.login(email, password);
+      await establishSession(data);
+    },
+    [establishSession],
+  );
+
+  /** Replace an existing session using a restricted recovery credential. */
+  const recoverSession = useCallback(
+    async (recoveryToken: string, sessionId: string) => {
+      const data = await auth.completeSessionRecovery(recoveryToken, sessionId);
+      await establishSession(data);
+    },
+    [establishSession],
+  );
+
   const signOut = useCallback(async () => {
     const accessToken = getTokens()?.accessToken;
-    setSession(null, "signed-out"); // local first: signed out even if the server can't be reached
+
+    // Sign out locally even if the server cannot be reached.
+    setSession(null, "signed-out");
     setEndReason(null);
+
     if (accessToken) {
       await auth.logout(accessToken).catch((error: unknown) => {
         if (!(error instanceof BackendError)) throw error;
@@ -103,8 +145,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ status, user, endReason, signIn, signOut, retry, updateProfile }),
-    [status, user, endReason, signIn, signOut, retry, updateProfile],
+    () => ({
+      status,
+      user,
+      endReason,
+      signIn,
+      recoverSession,
+      signOut,
+      retry,
+      updateProfile,
+    }),
+    [status, user, endReason, signIn, recoverSession, signOut, retry, updateProfile],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -112,7 +163,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error("useAuth must be used inside <AuthProvider>");
+
+  if (!ctx) {
+    throw new Error("useAuth must be used inside <AuthProvider>");
+  }
+
   return ctx;
 }
 

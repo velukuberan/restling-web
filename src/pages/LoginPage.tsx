@@ -1,18 +1,30 @@
 import { type FormEvent, useState } from "react";
 import { Link } from "react-router";
 import { useAuth } from "../auth/AuthContext";
+import { getSessionRecoveryCredential } from "../backend/auth";
 import { BackendError } from "../backend/client";
 import { Button } from "../components/forms/Button";
 import { Field } from "../components/forms/Field";
 import { AuthLayout } from "./AuthLayout";
+import { SessionRecoveryPanel } from "./SessionRecoveryPanel";
+
+type RecoveryState = {
+  token: string;
+  expiresAt: number;
+};
 
 export function LoginPage() {
   const { signIn, endReason } = useAuth();
+
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [recovery, setRecovery] = useState<RecoveryState | null>(null);
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    if (submitting) return;
+
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email")).trim();
     const password = String(form.get("password"));
@@ -21,17 +33,43 @@ export function LoginPage() {
       setError("Enter your email and password.");
       return;
     }
+
     setError("");
     setSubmitting(true);
+
     try {
-      // On success GuestOnly redirects (back to where RequireAuth sent us from).
+      // On success GuestOnly redirects the user into the application.
       await signIn(email, password);
     } catch (err) {
-      // The server's own message, e.g. "Invalid email address or password."
+      const credential = getSessionRecoveryCredential(err);
+
+      if (credential) {
+        setRecovery({
+          token: credential.token,
+          expiresAt: Date.now() + credential.expires_in * 1000,
+        });
+
+        return;
+      }
+
       setError(err instanceof BackendError ? err.message : "Something went wrong. Please try again.");
+    } finally {
       setSubmitting(false);
     }
   };
+
+  const cancelRecovery = () => {
+    setRecovery(null);
+    setError("");
+  };
+
+  if (recovery) {
+    return (
+      <AuthLayout title="Session limit reached" subtitle="Recover your account session" footer={null}>
+        <SessionRecoveryPanel recoveryToken={recovery.token} expiresAt={recovery.expiresAt} onCancel={cancelRecovery} />
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout
@@ -48,6 +86,7 @@ export function LoginPage() {
     >
       <form onSubmit={onSubmit} noValidate className="space-y-4">
         <Field label="Email" name="email" type="email" autoComplete="email" placeholder="you@example.com" autoFocus />
+
         <Field
           label="Password"
           name="password"
@@ -55,16 +94,19 @@ export function LoginPage() {
           autoComplete="current-password"
           placeholder="••••••••"
         />
+
         {!error && endReason === "expired" && (
           <p role="status" className="text-xs text-warn">
             Your session has expired. Please sign in again.
           </p>
         )}
+
         {error && (
           <p role="alert" className="text-xs text-err">
             {error}
           </p>
         )}
+
         <Button type="submit" className="w-full" disabled={submitting}>
           {submitting ? "Signing in…" : "Sign in"}
         </Button>

@@ -12,6 +12,7 @@ export class BackendError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly payload: unknown = undefined,
   ) {
     super(message);
     this.name = "BackendError";
@@ -55,6 +56,7 @@ export async function request<T>(path: string, { method = "GET", body, token }: 
       response.status,
       error?.code ?? "UNKNOWN_ERROR",
       error?.message ?? `Request failed (${response.status}).`,
+      payload,
     );
   }
 
