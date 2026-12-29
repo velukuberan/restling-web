@@ -1,19 +1,20 @@
 /**
- * Owns the signed-in session while the app runs:
- *  - authRequest(): signed-in requests; on 401 it refreshes once and retries.
- *  - Refreshes ~60s before the access token expires, and again when the tab wakes up.
- *  - Only ONE refresh at a time: within a tab (shared promise) and across tabs (Web Locks).
- *    The server rotates refresh tokens, so two tabs refreshing with the same token would break the session.
- *  - Tabs stay in sync through the `storage` event (new tokens, sign-out).
+ * Owns the authenticated session while the application runs.
+ *
+ * Responsibilities:
+ * - Coordinated login, recovery, refresh and logout.
+ * - Cross-tab credential synchronization.
+ * - Automatic access-token refresh.
+ * - Prevention of unintended refresh-token replay.
+ * - Session-bound authenticated requests.
  */
-import { type LoginTokenData, refresh } from "./auth";
-import { BackendError, request } from "./client";
-import { loadTokens, parseTokens, saveTokens, TOKENS_KEY, type Tokens } from "./tokens";
 
-/** Why the session ended, so the login page can explain it. */
+import { type LoginTokenData, logout, refresh } from "./auth";
+import { BackendError, request } from "./client";
+import { loadTokens, type StoredTokens, saveTokens, TOKENS_KEY, type Tokens } from "./tokens";
+
 export type EndReason = "signed-out" | "expired";
 
-/** Thrown when there is no usable session any more; the user must sign in again. */
 export class SessionExpiredError extends Error {
   constructor() {
     super("Your session has expired. Please sign in again.");
@@ -21,155 +22,442 @@ export class SessionExpiredError extends Error {
   }
 }
 
-/** `external`: the change came from another tab. */
 type Listener = (tokens: Tokens | null, reason: EndReason | undefined, external: boolean) => void;
 
-const REFRESH_EARLY_MS = 60_000; // refresh this long before the access token expires
-const RETRY_AFTER_FAILURE_MS = 30_000; // proactive refresh failed (e.g. offline): try again later
+type RefreshOperation = {
+  sessionId: string;
+  promise: Promise<Tokens>;
+};
+
+type AuthRequestOptions = Omit<NonNullable<Parameters<typeof request>[1]>, "token">;
+
+const REFRESH_EARLY_MS = 60_000;
 const LOCK_NAME = "restling.refresh";
 
-let current: Tokens | null = loadTokens();
-let inFlight: Promise<Tokens> | null = null;
-let timer: ReturnType<typeof setTimeout> | undefined;
-/** When the next proactive refresh is due (epoch ms). */
-let dueAt = Number.POSITIVE_INFINITY;
 const listeners = new Set<Listener>();
+
+let blockedSessionId: string | undefined;
+let current: Tokens | null = readStoredTokens();
+let inFlight: RefreshOperation | null = null;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let dueAt = Number.POSITIVE_INFINITY;
+
+function supportsSessionCoordination(): boolean {
+  return typeof navigator !== "undefined" && Boolean(navigator.locks);
+}
+
+function coordinationError(): BackendError {
+  return new BackendError(
+    0,
+    "SESSION_COORDINATION_UNAVAILABLE",
+    "This browser does not support safe session coordination.",
+  );
+}
+
+function readStoredTokens(): StoredTokens | null {
+  if (!supportsSessionCoordination()) {
+    return null;
+  }
+
+  try {
+    const stored = loadTokens();
+
+    if (stored && stored.sessionId === blockedSessionId) {
+      return null;
+    }
+
+    return stored;
+  } catch {
+    return null;
+  }
+}
 
 export const getTokens = (): Tokens | null => current;
 
 export function subscribe(listener: Listener): () => void {
   listeners.add(listener);
+
   return () => listeners.delete(listener);
 }
 
-export function toTokens(data: LoginTokenData): Tokens {
+function toTokens(data: LoginTokenData): Tokens {
+  const refreshExpiresAt = Date.parse(data.refresh_expires_at);
+
+  if (
+    typeof data.access_token !== "string" ||
+    data.access_token.length === 0 ||
+    typeof data.refresh_token !== "string" ||
+    data.refresh_token.length === 0 ||
+    typeof data.session_id !== "string" ||
+    data.session_id.length === 0 ||
+    !Number.isFinite(data.expires_in) ||
+    data.expires_in < 0 ||
+    !Number.isFinite(refreshExpiresAt)
+  ) {
+    throw new BackendError(0, "INVALID_TOKEN_RESPONSE", "The server returned invalid session credentials.");
+  }
+
   return {
     accessToken: data.access_token,
     refreshToken: data.refresh_token,
     expiresAt: Date.now() + data.expires_in * 1000,
-    refreshExpiresAt: Date.parse(data.refresh_expires_at) || Number.POSITIVE_INFINITY,
+    refreshExpiresAt,
     sessionId: data.session_id,
   };
 }
 
-/** Start a session (after login) or end it (null). Saved, scheduled and broadcast to listeners. */
-export function setSession(tokens: Tokens | null, reason?: EndReason): void {
-  apply(tokens, reason);
-  saveTokens(tokens);
-}
-
-/** Update this tab's state without writing storage (used for changes that came from another tab). */
+/** Update the current tab without writing to shared storage. */
 function apply(tokens: Tokens | null, reason?: EndReason, external = false): void {
   current = tokens;
+
   schedule();
-  for (const listener of listeners) listener(tokens, reason, external);
+
+  for (const listener of listeners) {
+    listener(tokens, reason, external);
+  }
 }
 
-function expire(): never {
-  setSession(null, "expired");
+/** Re-read current storage instead of trusting possibly stale storage events. */
+function syncFromStorage(): StoredTokens | null {
+  const stored = readStoredTokens();
+
+  const changed =
+    stored?.sessionId !== current?.sessionId ||
+    stored?.accessToken !== current?.accessToken ||
+    stored?.refreshToken !== current?.refreshToken;
+
+  if (changed) {
+    apply(stored, stored ? undefined : "signed-out", true);
+  }
+
+  return stored;
+}
+
+/** All credential mutations must use the same cross-tab lock. */
+function withSessionLock<T>(operation: () => Promise<T>): Promise<T> {
+  if (!supportsSessionCoordination()) {
+    return Promise.reject(coordinationError());
+  }
+
+  return navigator.locks.request(LOCK_NAME, operation);
+}
+
+/** Persist credentials before notifying the current tab. */
+function commitSession(tokens: Tokens): void {
+  saveTokens(tokens);
+  blockedSessionId = undefined;
+  apply(tokens);
+}
+
+/** Clear credentials while holding the session lock. */
+function clearSession(reason: EndReason): void {
+  const sessionId = current?.sessionId;
+
+  try {
+    saveTokens(null);
+    blockedSessionId = undefined;
+  } catch {
+    // If storage cannot be cleared, prevent this tab from restoring it.
+    blockedSessionId = sessionId;
+  }
+
+  apply(null, reason);
+}
+
+function expireSession(): never {
+  clearSession("expired");
   throw new SessionExpiredError();
 }
 
-/** Run fn while holding a lock shared by every tab of this app (falls back to no lock where unsupported). */
-function withCrossTabLock<T>(fn: () => Promise<T>): Promise<T> {
-  return typeof navigator !== "undefined" && navigator.locks ? navigator.locks.request(LOCK_NAME, fn) : fn();
+/** Require the original session to remain current. */
+function requireSession(sessionId: string): StoredTokens {
+  const stored = syncFromStorage();
+
+  if (!stored || stored.sessionId !== sessionId) {
+    throw new SessionExpiredError();
+  }
+
+  return stored;
 }
 
-async function doRefresh(): Promise<Tokens> {
-  const planned = current;
-  if (!planned || planned.refreshExpiresAt <= Date.now()) expire();
+/** Start a session through normal login or session recovery. */
+export async function startSession(issueCredentials: () => Promise<LoginTokenData>): Promise<void> {
+  await withSessionLock(async () => {
+    const existing = syncFromStorage();
 
-  return withCrossTabLock(async () => {
-    // While we waited for the lock, another tab may already have rotated the tokens. Use theirs.
-    const stored = loadTokens();
-    if (!stored) expire();
+    if (existing) {
+      throw new BackendError(0, "SESSION_ALREADY_ACTIVE", "Another tab already has an active session.");
+    }
+
+    // Check that storage is writable before creating a server session.
+    try {
+      saveTokens(null);
+    } catch {
+      throw new BackendError(
+        0,
+        "SESSION_STORAGE_UNAVAILABLE",
+        "Session storage is unavailable. Please enable browser storage.",
+      );
+    }
+
+    const data = await issueCredentials();
+    const tokens = toTokens(data);
+
+    try {
+      commitSession(tokens);
+    } catch {
+      // Avoid keeping a server session that the client could not persist.
+      await logout(tokens.accessToken).catch(() => undefined);
+
+      throw new BackendError(0, "SESSION_STORAGE_UNAVAILABLE", "Unable to save your session. Please sign in again.");
+    }
+  });
+}
+
+/**
+ * Rotate credentials while holding the session lock.
+ * Never reuse a refresh token after an ambiguous refresh outcome.
+ */
+async function rotateSession(stored: StoredTokens): Promise<Tokens> {
+  if (stored.refreshPending || stored.refreshExpiresAt <= Date.now()) {
+    expireSession();
+  }
+
+  try {
+    // Persist intent before sending a request that consumes a refresh token.
+    saveTokens(stored, true);
+
+    const data = await refresh(stored.refreshToken);
+    const next = toTokens(data);
+
+    if (next.sessionId !== stored.sessionId) {
+      expireSession();
+    }
+
+    commitSession(next);
+
+    return next;
+  } catch {
+    // The server may already have consumed the previous refresh credential.
+    // Reauthentication is safer than attempting an automatic replay.
+    expireSession();
+  }
+}
+
+async function doRefresh(planned: Tokens): Promise<Tokens> {
+  return withSessionLock(async () => {
+    const stored = requireSession(planned.sessionId);
+
+    if (stored.refreshPending || stored.refreshExpiresAt <= Date.now()) {
+      expireSession();
+    }
+
+    // Another request or tab may already have refreshed these credentials.
     if (stored.refreshToken !== planned.refreshToken) {
-      apply(stored);
       return stored;
     }
 
+    return rotateSession(stored);
+  });
+}
+
+/** Concurrent refresh requests in the same tab share one operation. */
+export function refreshTokens(planned: Tokens | null = syncFromStorage()): Promise<Tokens> {
+  if (!planned) {
+    return Promise.reject(new SessionExpiredError());
+  }
+
+  if (inFlight?.sessionId === planned.sessionId) {
+    return inFlight.promise;
+  }
+
+  const promise = doRefresh(planned).finally(() => {
+    if (inFlight?.promise === promise) {
+      inFlight = null;
+    }
+  });
+
+  inFlight = {
+    sessionId: planned.sessionId,
+    promise,
+  };
+
+  return promise;
+}
+
+/**
+ * End the original session without accidentally signing out a replacement
+ * session established by another tab.
+ */
+export async function endSession(): Promise<void> {
+  const planned = current;
+
+  if (!planned) return;
+
+  await withSessionLock(async () => {
+    let stored = syncFromStorage();
+
+    if (!stored || stored.sessionId !== planned.sessionId) {
+      return;
+    }
+
+    // Logout requires a valid access token.
+    if (stored.expiresAt <= Date.now()) {
+      try {
+        stored = await rotateSession(stored);
+      } catch (error) {
+        if (error instanceof SessionExpiredError) return;
+        throw error;
+      }
+    }
+
+    const accessToken = stored.accessToken;
+
+    // Sign out locally, even if the subsequent server request fails.
+    clearSession("signed-out");
+
     try {
-      const next = toTokens(await refresh(stored.refreshToken));
-      setSession(next);
-      return next;
+      await logout(accessToken);
     } catch (error) {
-      // 401 = refresh token invalid/expired/revoked: the session is over. Anything else (offline) is retryable.
-      if (error instanceof BackendError && error.status === 401) expire();
-      throw error;
+      if (!(error instanceof BackendError)) {
+        throw error;
+      }
     }
   });
 }
 
-/** Refresh the tokens. Concurrent callers in this tab share one request. */
-export function refreshTokens(): Promise<Tokens> {
-  inFlight ??= doRefresh().finally(() => {
-    inFlight = null;
-  });
-  return inFlight;
-}
-
-type AuthRequestOptions = Omit<NonNullable<Parameters<typeof request>[1]>, "token">;
-
-/** A request that needs the signed-in user. Refreshes once on 401 and retries; a second 401 ends the session. */
+/**
+ * Send an authenticated request and retry once after an authentication failure.
+ * Waiting requests must never continue under a different login session.
+ */
 export async function authRequest<T>(path: string, options: AuthRequestOptions = {}): Promise<T> {
-  let tokens = current;
-  if (!tokens) throw new SessionExpiredError();
-  if (tokens.expiresAt - Date.now() < 5_000) tokens = await refreshTokens(); // about to expire: don't bother
+  const planned = current;
 
-  try {
-    return await request<T>(path, { ...options, token: tokens.accessToken });
-  } catch (error) {
-    if (!(error instanceof BackendError) || error.status !== 401) throw error;
+  if (!planned) {
+    throw new SessionExpiredError();
   }
 
-  tokens = await refreshTokens();
+  const sessionId = planned.sessionId;
+  let tokens = requireSession(sessionId);
+
+  if (tokens.refreshExpiresAt <= Date.now() || tokens.expiresAt - Date.now() < 5_000) {
+    await refreshTokens(tokens);
+    tokens = requireSession(sessionId);
+  }
+
   try {
-    return await request<T>(path, { ...options, token: tokens.accessToken });
+    const result = await request<T>(path, {
+      ...options,
+      token: tokens.accessToken,
+    });
+
+    requireSession(sessionId);
+
+    return result;
   } catch (error) {
-    if (error instanceof BackendError && error.status === 401) expire();
+    requireSession(sessionId);
+
+    if (!(error instanceof BackendError) || error.status !== 401) {
+      throw error;
+    }
+  }
+
+  await refreshTokens(tokens);
+
+  const refreshed = requireSession(sessionId);
+
+  try {
+    const result = await request<T>(path, {
+      ...options,
+      token: refreshed.accessToken,
+    });
+
+    requireSession(sessionId);
+
+    return result;
+  } catch (error) {
+    requireSession(sessionId);
+
+    if (error instanceof BackendError && error.status === 401) {
+      await withSessionLock(async () => {
+        const stored = syncFromStorage();
+
+        if (stored?.sessionId === sessionId && stored.accessToken === refreshed.accessToken) {
+          expireSession();
+        }
+      });
+    }
+
     throw error;
   }
 }
 
-/**
- * Refresh shortly before the access token expires: 60s early, or halfway through
- * for very short-lived tokens (so a 30s token doesn't refresh in a tight loop).
- */
+/** Schedule proactive refresh, respecting the session's absolute expiry. */
 function schedule(): void {
   clearTimeout(timer);
+
   dueAt = Number.POSITIVE_INFINITY;
+
   if (!current) return;
-  const remaining = current.expiresAt - Date.now();
-  const delay = Math.max(0, remaining - REFRESH_EARLY_MS, remaining / 2);
-  dueAt = Date.now() + delay;
+
+  const now = Date.now();
+
+  const remaining = current.expiresAt - now;
+  const sessionRemaining = current.refreshExpiresAt - now;
+
+  let delay = Math.max(0, remaining - REFRESH_EARLY_MS, remaining / 2);
+
+  // Refreshing cannot extend the absolute session lifetime.
+  if (current.expiresAt >= current.refreshExpiresAt - 1_000) {
+    delay = Math.max(0, sessionRemaining);
+  }
+
+  delay = Math.min(delay, Math.max(0, sessionRemaining));
+
+  dueAt = now + delay;
+
   timer = setTimeout(refreshInBackground, delay);
 }
 
 function refreshInBackground(): void {
-  refreshTokens().catch((error: unknown) => {
-    if (error instanceof SessionExpiredError) return; // listeners already moved the UI to the login page
+  const planned = syncFromStorage();
+
+  if (!planned) return;
+
+  // Another tab may have refreshed and rescheduled our timer.
+  if (Date.now() < dueAt) {
     clearTimeout(timer);
-    timer = setTimeout(refreshInBackground, RETRY_AFTER_FAILURE_MS);
+    timer = setTimeout(refreshInBackground, dueAt - Date.now());
+    return;
+  }
+
+  void refreshTokens(planned).catch(() => {
+    // Never retry an ambiguous refresh operation automatically.
   });
 }
 
-/** Timers don't run while a laptop sleeps: check again when the tab becomes active. */
+/** Recheck credentials when a background or sleeping tab becomes active. */
 function onWake(): void {
-  if (document.visibilityState !== "visible" || !current) return;
-  if (Date.now() >= dueAt) refreshInBackground();
+  if (document.visibilityState !== "visible") return;
+
+  syncFromStorage();
+
+  if (current && Date.now() >= dueAt) {
+    refreshInBackground();
+  }
 }
 
-/** Another tab changed the tokens (refreshed, signed in or signed out). */
+/** Synchronize credentials after another tab changes shared storage. */
 function onStorage(event: StorageEvent): void {
   if (event.key !== TOKENS_KEY && event.key !== null) return;
-  const next = parseTokens(event.newValue);
-  if (next?.refreshToken === current?.refreshToken) return;
-  apply(next, next ? undefined : "signed-out", true);
+
+  syncFromStorage();
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", onStorage);
   window.addEventListener("focus", onWake);
   document.addEventListener("visibilitychange", onWake);
+
   schedule();
 }

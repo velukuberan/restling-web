@@ -1,36 +1,30 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as auth from "../backend/auth";
-import { BackendError } from "../backend/client";
-import { type EndReason, getTokens, SessionExpiredError, setSession, subscribe, toTokens } from "../backend/session";
+import { type EndReason, endSession, getTokens, startSession, subscribe } from "../backend/session";
 import { getMe, type UserDetail } from "../backend/users";
 
 /**
- * Sign-in and session recovery talk to Restling Server.
- * The session layer (backend/session.ts) maintains the authenticated session.
- * Profile updates are still local-only in this UI.
+ * Authentication state exposed to the React application.
+ * Credential coordination belongs to backend/session.ts.
  */
 export type User = UserDetail;
 
 /**
- * loading:       checking a saved session on startup
+ * loading:       checking the current session
  * authenticated: signed in
- * anonymous:     signed out (see endReason for why)
- * offline:       we have a session but couldn't reach the server to confirm it; the user can retry
+ * anonymous:     signed out
+ * offline:       unable to confirm the session with the server
  */
 export type AuthStatus = "loading" | "authenticated" | "anonymous" | "offline";
 
 type AuthContextValue = {
   status: AuthStatus;
   user: User | null;
-
-  /** Set when the session ended on its own (e.g. "expired"), so the login page can say why. */
   endReason: EndReason | null;
 
   signIn: (email: string, password: string) => Promise<void>;
   recoverSession: (recoveryToken: string, sessionId: string) => Promise<void>;
   signOut: () => Promise<void>;
-
-  /** Try again to confirm the saved session (from the offline screen). */
   retry: () => void;
 
   /** Fake for now: updates the local copy only. */
@@ -44,101 +38,125 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>(() => (getTokens() ? "loading" : "anonymous"));
   const [endReason, setEndReason] = useState<EndReason | null>(null);
 
-  const statusRef = useRef(status);
-  statusRef.current = status;
+  /**
+   * Prevent outdated profile requests from overwriting authentication state
+   * after logout or a session change.
+   */
+  const profileRequestVersion = useRef(0);
 
-  /** Confirm the current session with the server and load the user. */
+  /** Confirm the current session with the server and load its user profile. */
   const loadSession = useCallback(async () => {
-    if (!getTokens()) {
+    const requestVersion = ++profileRequestVersion.current;
+    const tokens = getTokens();
+
+    if (!tokens) {
+      setUser(null);
       setStatus("anonymous");
       return;
     }
 
+    const sessionId = tokens.sessionId;
+
+    setUser(null);
     setStatus("loading");
 
     try {
-      setUser(await getMe());
+      const profile = await getMe();
+
+      if (requestVersion !== profileRequestVersion.current || getTokens()?.sessionId !== sessionId) {
+        return;
+      }
+
+      setUser(profile);
       setEndReason(null);
       setStatus("authenticated");
-    } catch (error) {
-      if (error instanceof SessionExpiredError) return;
+    } catch {
+      if (requestVersion !== profileRequestVersion.current || getTokens()?.sessionId !== sessionId) {
+        return;
+      }
 
-      // Keep the tokens when the server is unreachable.
+      // Preserve the session when its profile cannot be confirmed.
+      // The user can retry or sign out from the offline screen.
       setStatus("offline");
     }
   }, []);
 
-  // Startup, plus: follow session changes made by the session layer or by another tab.
   useEffect(() => {
-    void loadSession();
+    let observedSessionId = getTokens()?.sessionId;
 
-    return subscribe((tokens, reason, external) => {
+    const unsubscribe = subscribe((tokens, reason, external) => {
+      const nextSessionId = tokens?.sessionId;
+      const identityChanged = observedSessionId !== nextSessionId;
+
+      observedSessionId = nextSessionId;
+
       if (!tokens) {
+        profileRequestVersion.current += 1;
+
         setUser(null);
         setStatus("anonymous");
-
-        if (reason === "expired") {
-          setEndReason("expired");
-        }
+        setEndReason(reason === "expired" ? "expired" : null);
 
         return;
       }
 
-      // Signed in from another tab while this one was signed out.
-      if (external && statusRef.current === "anonymous") {
-        void loadSession();
+      if (identityChanged) {
+        profileRequestVersion.current += 1;
+
+        setUser(null);
+        setEndReason(null);
+        setStatus("loading");
+
+        if (external) {
+          void loadSession();
+        }
       }
     });
+
+    void loadSession();
+
+    return () => {
+      unsubscribe();
+      profileRequestVersion.current += 1;
+    };
   }, [loadSession]);
-
-  /** Establish an authenticated session after login or session recovery. */
-  const establishSession = useCallback(async (data: auth.LoginTokenData) => {
-    setSession(toTokens(data));
-
-    try {
-      setUser(await getMe());
-    } catch (error) {
-      setSession(null);
-      throw error;
-    }
-
-    setEndReason(null);
-    setStatus("authenticated");
-  }, []);
 
   /** Authenticate using email and password. */
   const signIn = useCallback(
     async (email: string, password: string) => {
-      const data = await auth.login(email, password);
-      await establishSession(data);
+      await startSession(() => auth.login(email, password));
+      await loadSession();
     },
-    [establishSession],
+    [loadSession],
   );
 
-  /** Replace an existing session using a restricted recovery credential. */
+  /** Authenticate after replacing an existing session. */
   const recoverSession = useCallback(
     async (recoveryToken: string, sessionId: string) => {
-      const data = await auth.completeSessionRecovery(recoveryToken, sessionId);
-      await establishSession(data);
+      await startSession(() => auth.completeSessionRecovery(recoveryToken, sessionId));
+
+      await loadSession();
     },
-    [establishSession],
+    [loadSession],
   );
 
   const signOut = useCallback(async () => {
-    const accessToken = getTokens()?.accessToken;
+    profileRequestVersion.current += 1;
 
-    // Sign out locally even if the server cannot be reached.
-    setSession(null, "signed-out");
+    setUser(null);
     setEndReason(null);
+    setStatus("loading");
 
-    if (accessToken) {
-      await auth.logout(accessToken).catch((error: unknown) => {
-        if (!(error instanceof BackendError)) throw error;
-      });
+    try {
+      await endSession();
+    } finally {
+      await loadSession();
     }
-  }, []);
+  }, [loadSession]);
 
-  const retry = useCallback(() => void loadSession(), [loadSession]);
+  const retry = useCallback(() => {
+    void loadSession();
+  }, [loadSession]);
 
   const updateProfile = useCallback((changes: Pick<User, "display_name" | "job_title">) => {
     setUser((current) => (current ? { ...current, ...changes } : current));
