@@ -1,4 +1,4 @@
-import { request } from "./client";
+import { BackendError, request } from "./client";
 
 /** Matches LoginTokenData (returned by both /auth/login and /auth/refresh). */
 export type LoginTokenData = {
@@ -9,6 +9,55 @@ export type LoginTokenData = {
   refresh_expires_at: string;
   session_id: string;
 };
+
+export type SessionRecoveryCredential = {
+  token: string;
+  expires_in: number;
+};
+
+export type SessionRecoverySession = {
+  session_id: string;
+  created_at: string;
+  expires_at: string;
+  last_used_at: string | null;
+  login_ip: string | null;
+  last_seen_ip: string | null;
+  machine_name: string | null;
+  is_current: boolean;
+};
+
+export function getSessionRecoveryCredential(error: unknown): SessionRecoveryCredential | null {
+  if (!(error instanceof BackendError) || error.status !== 409 || error.code !== "SESSION_LIMIT_REACHED") {
+    return null;
+  }
+
+  const payload = error.payload;
+
+  if (typeof payload !== "object" || payload === null || !("recovery" in payload)) {
+    return null;
+  }
+
+  const recovery = payload.recovery;
+
+  if (typeof recovery !== "object" || recovery === null || !("token" in recovery) || !("expires_in" in recovery)) {
+    return null;
+  }
+
+  if (
+    typeof recovery.token !== "string" ||
+    recovery.token.length === 0 ||
+    typeof recovery.expires_in !== "number" ||
+    !Number.isFinite(recovery.expires_in) ||
+    recovery.expires_in <= 0
+  ) {
+    return null;
+  }
+
+  return {
+    token: recovery.token,
+    expires_in: recovery.expires_in,
+  };
+}
 
 export async function login(email: string, password: string): Promise<LoginTokenData> {
   const { data } = await request<{ data: LoginTokenData }>("/api/v1/auth/login", {
@@ -29,4 +78,26 @@ export async function refresh(refreshToken: string): Promise<LoginTokenData> {
 
 export async function logout(accessToken: string): Promise<void> {
   await request<void>("/api/v1/auth/logout", { method: "POST", token: accessToken });
+}
+
+export async function listRecoverySessions(recoveryToken: string): Promise<SessionRecoverySession[]> {
+  const { data } = await request<{
+    data: SessionRecoverySession[];
+  }>("/api/v1/auth/session-recovery/sessions", {
+    token: recoveryToken,
+  });
+
+  return data;
+}
+
+export async function completeSessionRecovery(recoveryToken: string, sessionId: string): Promise<LoginTokenData> {
+  const { data } = await request<{ data: LoginTokenData }>("/api/v1/auth/session-recovery/complete", {
+    method: "POST",
+    token: recoveryToken,
+    body: {
+      revoke_session_id: sessionId,
+    },
+  });
+
+  return data;
 }
