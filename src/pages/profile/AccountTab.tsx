@@ -6,19 +6,27 @@ import { Section } from "../../components/Section";
 import { errorMessage } from "../../lib/format";
 
 function PersonalDetails({ user }: { user: User }) {
-  const { updateProfile } = useAuth();
+  const { updateProfile, pendingProfileChanges } = useAuth();
 
-  const [displayName, setDisplayName] = useState(user.display_name);
+  // Null represents an unmodified field that follows the current user profile.
+  const [displayNameDraft, setDisplayNameDraft] = useState<string | null>(null);
+  const [jobTitleDraft, setJobTitleDraft] = useState<string | null>(null);
 
-  const [jobTitle, setJobTitle] = useState(user.job_title ?? "");
-
-  const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState("");
   const [error, setError] = useState("");
 
   const [displayNameError, setDisplayNameError] = useState("");
-
   const [jobTitleError, setJobTitleError] = useState("");
+
+  const saving = pendingProfileChanges !== null;
+
+  const displayName = pendingProfileChanges
+    ? pendingProfileChanges.display_name
+    : (displayNameDraft ?? user.display_name);
+
+  const jobTitle = pendingProfileChanges
+    ? (pendingProfileChanges.job_title ?? "")
+    : (jobTitleDraft ?? user.job_title ?? "");
 
   const onSaveDetails = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -48,23 +56,19 @@ function PersonalDetails({ user }: { user: User }) {
       return;
     }
 
-    setSaving(true);
-
     try {
-      const updated = await updateProfile({
+      await updateProfile({
         display_name: normalizedName,
         job_title: normalizedJobTitle || null,
       });
 
-      // Display the values actually persisted by the server.
-      setDisplayName(updated.display_name);
-      setJobTitle(updated.job_title ?? "");
+      // Discard local drafts and follow the confirmed server profile.
+      setDisplayNameDraft(null);
+      setJobTitleDraft(null);
 
       setSaved("Details saved successfully.");
     } catch (err) {
       setError(errorMessage(err));
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -93,7 +97,7 @@ function PersonalDetails({ user }: { user: User }) {
             disabled={saving}
             error={displayNameError}
             onChange={(event) => {
-              setDisplayName(event.target.value);
+              setDisplayNameDraft(event.target.value);
               setDisplayNameError("");
               setSaved("");
               setError("");
@@ -108,7 +112,7 @@ function PersonalDetails({ user }: { user: User }) {
             disabled={saving}
             error={jobTitleError}
             onChange={(event) => {
-              setJobTitle(event.target.value);
+              setJobTitleDraft(event.target.value);
               setJobTitleError("");
               setSaved("");
               setError("");

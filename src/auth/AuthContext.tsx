@@ -1,5 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as auth from "../backend/auth";
+import { BackendError } from "../backend/client";
 import {
   type EndReason,
   endSession,
@@ -29,18 +30,22 @@ type ProfileSession = {
   requestVersion: number;
 };
 
+type PendingProfileUpdate = {
+  sessionId: string;
+  changes: ProfileChanges;
+};
+
 type AuthContextValue = {
   status: AuthStatus;
   user: User | null;
   endReason: EndReason | null;
 
   signIn: (email: string, password: string) => Promise<void>;
-
   recoverSession: (recoveryToken: string, sessionId: string) => Promise<void>;
-
   signOut: () => Promise<void>;
   retry: () => void;
 
+  pendingProfileChanges: ProfileChanges | null;
   updateProfile: (changes: ProfileChanges) => Promise<User>;
 };
 
@@ -55,11 +60,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const [profileSession, setProfileSession] = useState<ProfileSession | null>(null);
 
+  const [pendingProfileUpdate, setPendingProfileUpdate] = useState<PendingProfileUpdate | null>(null);
+
   /**
    * Prevent outdated profile requests from overwriting
    * authentication state after logout or a session change.
    */
   const profileRequestVersion = useRef(0);
+
+  /**
+   * Prevent overlapping profile updates within the same session,
+   * even when the profile form is unmounted and recreated.
+   */
+  const profileUpdateInFlight = useRef<PendingProfileUpdate | null>(null);
+
+  const pendingProfileChanges =
+    pendingProfileUpdate && pendingProfileUpdate.sessionId === profileSession?.sessionId
+      ? pendingProfileUpdate.changes
+      : null;
 
   /** Confirm the current session and load its user profile. */
   const loadSession = useCallback(async () => {
@@ -202,23 +220,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new SessionExpiredError();
       }
 
-      const updated = await updateMyProfile(changes);
-
-      // Never apply a response belonging to a previous session.
-      if (
-        profileSession.requestVersion !== profileRequestVersion.current ||
-        getTokens()?.sessionId !== profileSession.sessionId
-      ) {
-        throw new SessionExpiredError();
+      if (profileUpdateInFlight.current?.sessionId === profileSession.sessionId) {
+        throw new BackendError(0, "PROFILE_UPDATE_PENDING", "A profile update is already in progress.");
       }
 
-      if (updated.id !== user.id) {
-        throw new Error("The server returned an unexpected user profile.");
+      const operation: PendingProfileUpdate = {
+        sessionId: profileSession.sessionId,
+        changes,
+      };
+
+      profileUpdateInFlight.current = operation;
+      setPendingProfileUpdate(operation);
+
+      try {
+        const updated = await updateMyProfile(changes);
+
+        // Never apply a response belonging to a previous session.
+        if (
+          profileSession.requestVersion !== profileRequestVersion.current ||
+          getTokens()?.sessionId !== profileSession.sessionId
+        ) {
+          throw new SessionExpiredError();
+        }
+
+        if (updated.id !== user.id) {
+          throw new Error("The server returned an unexpected user profile.");
+        }
+
+        setUser(updated);
+
+        return updated;
+      } finally {
+        // An older operation must not clear a newer session's pending update.
+        if (profileUpdateInFlight.current === operation) {
+          profileUpdateInFlight.current = null;
+          setPendingProfileUpdate(null);
+        }
       }
-
-      setUser(updated);
-
-      return updated;
     },
     [status, user, profileSession],
   );
@@ -232,9 +270,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       recoverSession,
       signOut,
       retry,
+      pendingProfileChanges,
       updateProfile,
     }),
-    [status, user, endReason, signIn, recoverSession, signOut, retry, updateProfile],
+    [status, user, endReason, signIn, recoverSession, signOut, retry, pendingProfileChanges, updateProfile],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
