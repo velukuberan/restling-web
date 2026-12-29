@@ -9,11 +9,11 @@
  * - Session-bound authenticated requests.
  */
 
-import { type LoginTokenData, logout, refresh } from "./auth";
+import { changePassword, type LoginTokenData, logout, refresh } from "./auth";
 import { BackendError, request } from "./client";
 import { loadTokens, type StoredTokens, saveTokens, TOKENS_KEY, type Tokens } from "./tokens";
 
-export type EndReason = "signed-out" | "expired";
+export type EndReason = "signed-out" | "expired" | "password-changed" | "password-change-unconfirmed";
 
 export class SessionExpiredError extends Error {
   constructor() {
@@ -320,6 +320,64 @@ export async function endSession(): Promise<void> {
       await logout(accessToken);
     } catch (error) {
       if (!(error instanceof BackendError)) {
+        throw error;
+      }
+    }
+  });
+}
+
+/**
+ * Change the password while holding the session lock.
+ *
+ * A successful password change revokes every server session,
+ * including the session authenticating this request.
+ */
+export async function changeSessionPassword(
+  sessionId: string,
+  currentPassword: string,
+  newPassword: string,
+): Promise<void> {
+  await withSessionLock(async () => {
+    let stored = requireSession(sessionId);
+
+    if (stored.refreshPending || stored.refreshExpiresAt <= Date.now()) {
+      expireSession();
+    }
+
+    // Refresh credentials first if the access token is about to expire.
+    if (stored.expiresAt - Date.now() < 5_000) {
+      await rotateSession(stored);
+      stored = requireSession(sessionId);
+    }
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await changePassword(stored.accessToken, currentPassword, newPassword);
+
+        // The server has already revoked this session.
+        // Do not send an additional logout request.
+        clearSession("password-changed");
+
+        return;
+      } catch (error) {
+        if (error instanceof BackendError && error.status === 401) {
+          if (attempt === 1) {
+            expireSession();
+          }
+
+          await rotateSession(requireSession(sessionId));
+          stored = requireSession(sessionId);
+
+          continue;
+        }
+
+        // A network or server failure may occur after the
+        // password change has already been committed.
+        // Never automatically repeat an ambiguous mutation.
+        if (error instanceof BackendError && (error.status === 0 || error.status >= 500)) {
+          clearSession("password-change-unconfirmed");
+        }
+
         throw error;
       }
     }

@@ -4,6 +4,7 @@ import { Button } from "../../components/forms/Button";
 import { Field } from "../../components/forms/Field";
 import { Section } from "../../components/Section";
 import { errorMessage } from "../../lib/format";
+import { ChangePasswordPanel } from "./ChangePasswordPanel";
 
 function PersonalDetails({ user }: { user: User }) {
   const { updateProfile, pendingProfileChanges } = useAuth();
@@ -141,9 +142,7 @@ export function AccountTab() {
     <div className="space-y-5">
       <PersonalDetails key={user.id} user={user} />
 
-      <Section title="Change password">
-        <p className="text-fg-subtle">Password changes are not available yet.</p>
-      </Section>
+      <ChangePasswordPanel key={user.id} />
     </div>
   );
 }

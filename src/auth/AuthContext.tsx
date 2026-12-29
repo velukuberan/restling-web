@@ -2,6 +2,7 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import * as auth from "../backend/auth";
 import { BackendError } from "../backend/client";
 import {
+  changeSessionPassword,
   type EndReason,
   endSession,
   getTokens,
@@ -47,6 +48,9 @@ type AuthContextValue = {
 
   pendingProfileChanges: ProfileChanges | null;
   updateProfile: (changes: ProfileChanges) => Promise<User>;
+
+  passwordChanging: boolean;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -62,6 +66,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const [pendingProfileUpdate, setPendingProfileUpdate] = useState<PendingProfileUpdate | null>(null);
 
+  const [pendingPasswordChange, setPendingPasswordChange] = useState<string | null>(null);
+
   /**
    * Prevent outdated profile requests from overwriting
    * authentication state after logout or a session change.
@@ -74,10 +80,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const profileUpdateInFlight = useRef<PendingProfileUpdate | null>(null);
 
+  /**
+   * Prevent overlapping password changes within the same session.
+   * Only the session identifier is retained here.
+   */
+  const passwordChangeInFlight = useRef<string | null>(null);
+
   const pendingProfileChanges =
     pendingProfileUpdate && pendingProfileUpdate.sessionId === profileSession?.sessionId
       ? pendingProfileUpdate.changes
       : null;
+
+  const passwordChanging = pendingPasswordChange !== null && pendingPasswordChange === profileSession?.sessionId;
 
   /** Confirm the current session and load its user profile. */
   const loadSession = useCallback(async () => {
@@ -138,7 +152,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(null);
         setProfileSession(null);
         setStatus("anonymous");
-        setEndReason(reason === "expired" ? "expired" : null);
+
+        setEndReason(
+          reason === "expired" || reason === "password-changed" || reason === "password-change-unconfirmed"
+            ? reason
+            : null,
+        );
 
         return;
       }
@@ -261,6 +280,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [status, user, profileSession],
   );
 
+  /**
+   * Change the authenticated user's password without allowing
+   * navigation to reset the pending operation.
+   */
+  const changePassword = useCallback(
+    async (currentPassword: string, newPassword: string): Promise<void> => {
+      if (
+        status !== "authenticated" ||
+        !user ||
+        !profileSession ||
+        profileSession.requestVersion !== profileRequestVersion.current ||
+        getTokens()?.sessionId !== profileSession.sessionId
+      ) {
+        throw new SessionExpiredError();
+      }
+
+      const sessionId = profileSession.sessionId;
+
+      if (passwordChangeInFlight.current === sessionId) {
+        throw new BackendError(0, "PASSWORD_CHANGE_PENDING", "A password change is already in progress.");
+      }
+
+      passwordChangeInFlight.current = sessionId;
+      setPendingPasswordChange(sessionId);
+
+      try {
+        await changeSessionPassword(sessionId, currentPassword, newPassword);
+      } finally {
+        // Do not clear a replacement session's pending operation.
+        if (passwordChangeInFlight.current === sessionId) {
+          passwordChangeInFlight.current = null;
+          setPendingPasswordChange(null);
+        }
+      }
+    },
+    [status, user, profileSession],
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       status,
@@ -272,8 +329,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       retry,
       pendingProfileChanges,
       updateProfile,
+      passwordChanging,
+      changePassword,
     }),
-    [status, user, endReason, signIn, recoverSession, signOut, retry, pendingProfileChanges, updateProfile],
+    [
+      status,
+      user,
+      endReason,
+      signIn,
+      recoverSession,
+      signOut,
+      retry,
+      pendingProfileChanges,
+      updateProfile,
+      passwordChanging,
+      changePassword,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

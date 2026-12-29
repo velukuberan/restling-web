@@ -101,3 +101,15 @@ export async function completeSessionRecovery(recoveryToken: string, sessionId: 
 
   return data;
 }
+
+/** Change a password using the authenticated access credential. */
+export async function changePassword(accessToken: string, currentPassword: string, newPassword: string): Promise<void> {
+  await request<void>("/api/v1/users/me/change-password", {
+    method: "POST",
+    token: accessToken,
+    body: {
+      current_password: currentPassword,
+      new_password: newPassword,
+    },
+  });
+}
