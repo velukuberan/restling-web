@@ -1,7 +1,14 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as auth from "../backend/auth";
-import { type EndReason, endSession, getTokens, startSession, subscribe } from "../backend/session";
-import { getMe, type UserDetail } from "../backend/users";
+import {
+  type EndReason,
+  endSession,
+  getTokens,
+  SessionExpiredError,
+  startSession,
+  subscribe,
+} from "../backend/session";
+import { getMe, type ProfileChanges, type UserDetail, updateMyProfile } from "../backend/users";
 
 /**
  * Authentication state exposed to the React application.
@@ -17,37 +24,49 @@ export type User = UserDetail;
  */
 export type AuthStatus = "loading" | "authenticated" | "anonymous" | "offline";
 
+type ProfileSession = {
+  sessionId: string;
+  requestVersion: number;
+};
+
 type AuthContextValue = {
   status: AuthStatus;
   user: User | null;
   endReason: EndReason | null;
 
   signIn: (email: string, password: string) => Promise<void>;
+
   recoverSession: (recoveryToken: string, sessionId: string) => Promise<void>;
+
   signOut: () => Promise<void>;
   retry: () => void;
 
-  /** Fake for now: updates the local copy only. */
-  updateProfile: (changes: Pick<User, "display_name" | "job_title">) => void;
+  updateProfile: (changes: ProfileChanges) => Promise<User>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+
   const [status, setStatus] = useState<AuthStatus>(() => (getTokens() ? "loading" : "anonymous"));
+
   const [endReason, setEndReason] = useState<EndReason | null>(null);
 
+  const [profileSession, setProfileSession] = useState<ProfileSession | null>(null);
+
   /**
-   * Prevent outdated profile requests from overwriting authentication state
-   * after logout or a session change.
+   * Prevent outdated profile requests from overwriting
+   * authentication state after logout or a session change.
    */
   const profileRequestVersion = useRef(0);
 
-  /** Confirm the current session with the server and load its user profile. */
+  /** Confirm the current session and load its user profile. */
   const loadSession = useCallback(async () => {
     const requestVersion = ++profileRequestVersion.current;
     const tokens = getTokens();
+
+    setProfileSession(null);
 
     if (!tokens) {
       setUser(null);
@@ -68,6 +87,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       setUser(profile);
+      setProfileSession({
+        sessionId,
+        requestVersion,
+      });
+
       setEndReason(null);
       setStatus("authenticated");
     } catch {
@@ -94,6 +118,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         profileRequestVersion.current += 1;
 
         setUser(null);
+        setProfileSession(null);
         setStatus("anonymous");
         setEndReason(reason === "expired" ? "expired" : null);
 
@@ -104,6 +129,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         profileRequestVersion.current += 1;
 
         setUser(null);
+        setProfileSession(null);
         setEndReason(null);
         setStatus("loading");
 
@@ -125,6 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signIn = useCallback(
     async (email: string, password: string) => {
       await startSession(() => auth.login(email, password));
+
       await loadSession();
     },
     [loadSession],
@@ -144,6 +171,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     profileRequestVersion.current += 1;
 
     setUser(null);
+    setProfileSession(null);
     setEndReason(null);
     setStatus("loading");
 
@@ -158,9 +186,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void loadSession();
   }, [loadSession]);
 
-  const updateProfile = useCallback((changes: Pick<User, "display_name" | "job_title">) => {
-    setUser((current) => (current ? { ...current, ...changes } : current));
-  }, []);
+  /**
+   * Persist profile changes to the server and replace
+   * local profile state with the authoritative response.
+   */
+  const updateProfile = useCallback(
+    async (changes: ProfileChanges): Promise<User> => {
+      if (
+        status !== "authenticated" ||
+        !user ||
+        !profileSession ||
+        profileSession.requestVersion !== profileRequestVersion.current ||
+        getTokens()?.sessionId !== profileSession.sessionId
+      ) {
+        throw new SessionExpiredError();
+      }
+
+      const updated = await updateMyProfile(changes);
+
+      // Never apply a response belonging to a previous session.
+      if (
+        profileSession.requestVersion !== profileRequestVersion.current ||
+        getTokens()?.sessionId !== profileSession.sessionId
+      ) {
+        throw new SessionExpiredError();
+      }
+
+      if (updated.id !== user.id) {
+        throw new Error("The server returned an unexpected user profile.");
+      }
+
+      setUser(updated);
+
+      return updated;
+    },
+    [status, user, profileSession],
+  );
 
   const value = useMemo<AuthContextValue>(
     () => ({
