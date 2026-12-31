@@ -29,7 +29,9 @@ type RefreshOperation = {
   promise: Promise<Tokens>;
 };
 
-type AuthRequestOptions = Omit<NonNullable<Parameters<typeof request>[1]>, "token">;
+type AuthRequestOptions = Omit<NonNullable<Parameters<typeof request>[1]>, "token"> & {
+  retryOnUnauthorized?: boolean;
+};
 
 const REFRESH_EARLY_MS = 60_000;
 const LOCK_NAME = "restling.refresh";
@@ -385,10 +387,16 @@ export async function changeSessionPassword(
 }
 
 /**
- * Send an authenticated request and retry once after an authentication failure.
+ * Send an authenticated request and optionally retry once after
+ * an authentication failure.
+ *
  * Waiting requests must never continue under a different login session.
+ * Requests with external side effects can disable automatic replay.
  */
-export async function authRequest<T>(path: string, options: AuthRequestOptions = {}): Promise<T> {
+export async function authRequest<T>(
+  path: string,
+  { retryOnUnauthorized = true, ...options }: AuthRequestOptions = {},
+): Promise<T> {
   const planned = current;
 
   if (!planned) {
@@ -416,6 +424,14 @@ export async function authRequest<T>(path: string, options: AuthRequestOptions =
     requireSession(sessionId);
 
     if (!(error instanceof BackendError) || error.status !== 401) {
+      throw error;
+    }
+
+    if (!retryOnUnauthorized) {
+      // Revalidate the session without repeating the original request.
+      await refreshTokens(tokens);
+      requireSession(sessionId);
+
       throw error;
     }
   }

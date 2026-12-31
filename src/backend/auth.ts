@@ -113,3 +113,13 @@ export async function changePassword(accessToken: string, currentPassword: strin
     },
   });
 }
+
+/** Confirm an email change using its one-time verification credential. */
+export async function verifyEmailChange(token: string): Promise<{ message: string }> {
+  return request<{ message: string }>("/api/v1/auth/verify-email-change", {
+    method: "POST",
+    body: {
+      token,
+    },
+  });
+}
