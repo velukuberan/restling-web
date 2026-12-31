@@ -123,3 +123,29 @@ export async function verifyEmailChange(token: string): Promise<{ message: strin
     },
   });
 }
+
+/** Generic acknowledgement of a public password-recovery request. */
+export type PasswordRecoveryResponse = {
+  message: string;
+};
+
+/** Request password-reset instructions without revealing account eligibility. */
+export async function requestPasswordRecovery(email: string): Promise<PasswordRecoveryResponse> {
+  return request<PasswordRecoveryResponse>("/api/v1/auth/forgot-password", {
+    method: "POST",
+    body: {
+      email,
+    },
+  });
+}
+
+/** Complete password recovery using a one-time reset credential. */
+export async function resetPassword(token: string, newPassword: string): Promise<PasswordRecoveryResponse> {
+  return request<PasswordRecoveryResponse>("/api/v1/auth/reset-password", {
+    method: "POST",
+    body: {
+      token,
+      new_password: newPassword,
+    },
+  });
+}

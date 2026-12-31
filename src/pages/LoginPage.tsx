@@ -20,10 +20,14 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [recovery, setRecovery] = useState<RecoveryState | null>(null);
 
+  const [passwordResetRequired, setPasswordResetRequired] = useState(false);
+
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
     if (submitting) return;
+
+    setPasswordResetRequired(false);
 
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email")).trim();
@@ -49,6 +53,11 @@ export function LoginPage() {
           expiresAt: Date.now() + credential.expires_in * 1000,
         });
 
+        return;
+      }
+
+      if (err instanceof BackendError && err.status === 403 && err.code === "PASSWORD_RESET_REQUIRED") {
+        setPasswordResetRequired(true);
         return;
       }
 
@@ -85,7 +94,15 @@ export function LoginPage() {
       }
     >
       <form onSubmit={onSubmit} noValidate className="space-y-4">
-        <Field label="Email" name="email" type="email" autoComplete="email" placeholder="you@example.com" autoFocus />
+        <Field
+          label="Email"
+          name="email"
+          type="email"
+          autoComplete="email"
+          placeholder="you@example.com"
+          autoFocus
+          onChange={() => setPasswordResetRequired(false)}
+        />
 
         <Field
           label="Password"
@@ -93,21 +110,40 @@ export function LoginPage() {
           type="password"
           autoComplete="current-password"
           placeholder="••••••••"
+          onChange={() => setPasswordResetRequired(false)}
         />
 
-        {!error && endReason === "expired" && (
+        <div className="flex justify-end">
+          <Link to="/forgot-password" className="text-xs text-accent hover:underline">
+            Forgot password?
+          </Link>
+        </div>
+
+        {passwordResetRequired && (
+          <div role="alert" className="space-y-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-warn">
+            <p>You must reset your password before signing in.</p>
+
+            <p>Request password reset instructions or contact your administrator.</p>
+
+            <Link to="/forgot-password" className="font-medium text-accent hover:underline">
+              Reset your password
+            </Link>
+          </div>
+        )}
+
+        {!error && !passwordResetRequired && endReason === "expired" && (
           <p role="status" className="text-xs text-warn">
             Your session has expired. Please sign in again.
           </p>
         )}
 
-        {!error && endReason === "password-changed" && (
+        {!error && !passwordResetRequired && endReason === "password-changed" && (
           <p role="status" className="rounded-md border border-ok/40 bg-ok/10 px-3 py-2 text-ok">
             Your password has been changed successfully. Please sign in using your new password.
           </p>
         )}
 
-        {!error && endReason === "password-change-unconfirmed" && (
+        {!error && !passwordResetRequired && endReason === "password-change-unconfirmed" && (
           <p role="status" className="rounded-md border border-line bg-surface-2 px-3 py-2 text-warn">
             We could not confirm whether your password was changed. Try signing in with your new password. If it was not
             changed, use your previous password.
