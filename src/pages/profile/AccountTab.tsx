@@ -4,6 +4,7 @@ import { Button } from "../../components/forms/Button";
 import { Field } from "../../components/forms/Field";
 import { Section } from "../../components/Section";
 import { errorMessage } from "../../lib/format";
+import { ChangeEmailPanel } from "./ChangeEmailPanel";
 import { ChangePasswordPanel } from "./ChangePasswordPanel";
 
 function PersonalDetails({ user }: { user: User }) {
@@ -141,6 +142,8 @@ export function AccountTab() {
   return (
     <div className="space-y-5">
       <PersonalDetails key={user.id} user={user} />
+
+      <ChangeEmailPanel key={user.id} />
 
       <ChangePasswordPanel key={user.id} />
     </div>

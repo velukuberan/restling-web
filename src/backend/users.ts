@@ -101,3 +101,28 @@ export async function revokeMyOtherSessions(): Promise<number> {
 
   return data.revoked_count;
 }
+
+/** Matches the server's email-change message response. */
+export type EmailChangeResponse = {
+  message: string;
+};
+
+/** Request verification of a new login email address. */
+export async function requestMyEmailChange(email: string, currentPassword: string): Promise<EmailChangeResponse> {
+  return authRequest<EmailChangeResponse>("/api/v1/users/me/email-change", {
+    method: "POST",
+    body: {
+      email,
+      current_password: currentPassword,
+    },
+    retryOnUnauthorized: false,
+  });
+}
+
+/** Cancel outstanding email-change verification requests. */
+export async function cancelMyEmailChange(): Promise<void> {
+  await authRequest<void>("/api/v1/users/me/email-change", {
+    method: "DELETE",
+    retryOnUnauthorized: false,
+  });
+}

@@ -10,7 +10,14 @@ import {
   startSession,
   subscribe,
 } from "../backend/session";
-import { getMe, type ProfileChanges, type UserDetail, updateMyProfile } from "../backend/users";
+import {
+  cancelMyEmailChange,
+  getMe,
+  type ProfileChanges,
+  requestMyEmailChange,
+  type UserDetail,
+  updateMyProfile,
+} from "../backend/users";
 
 /**
  * Authentication state exposed to the React application.
@@ -36,6 +43,20 @@ type PendingProfileUpdate = {
   changes: ProfileChanges;
 };
 
+type EmailChangeOperation = "request" | "cancel";
+
+type EmailChangeFeedback = {
+  kind: "success" | "error";
+  message: string;
+  code?: string;
+};
+
+type EmailChangeState = {
+  sessionId: string;
+  operation: EmailChangeOperation | null;
+  feedback: EmailChangeFeedback | null;
+};
+
 type AuthContextValue = {
   status: AuthStatus;
   user: User | null;
@@ -51,6 +72,13 @@ type AuthContextValue = {
 
   passwordChanging: boolean;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+
+  emailChangeOperation: EmailChangeOperation | null;
+  emailChangeFeedback: EmailChangeFeedback | null;
+
+  requestEmailChange: (email: string, currentPassword: string) => Promise<void>;
+  cancelEmailChange: () => Promise<void>;
+  clearEmailChangeFeedback: () => void;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -67,6 +95,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [pendingProfileUpdate, setPendingProfileUpdate] = useState<PendingProfileUpdate | null>(null);
 
   const [pendingPasswordChange, setPendingPasswordChange] = useState<string | null>(null);
+
+  const [emailChangeState, setEmailChangeState] = useState<EmailChangeState | null>(null);
 
   /**
    * Prevent outdated profile requests from overwriting
@@ -86,12 +116,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const passwordChangeInFlight = useRef<string | null>(null);
 
+  /**
+   * Prevent overlapping email-change requests and cancellations.
+   * Passwords and verification credentials are never retained here.
+   */
+  const emailChangeInFlight = useRef<EmailChangeState | null>(null);
+
   const pendingProfileChanges =
     pendingProfileUpdate && pendingProfileUpdate.sessionId === profileSession?.sessionId
       ? pendingProfileUpdate.changes
       : null;
 
   const passwordChanging = pendingPasswordChange !== null && pendingPasswordChange === profileSession?.sessionId;
+
+  const currentEmailChangeState = emailChangeState?.sessionId === profileSession?.sessionId ? emailChangeState : null;
+
+  const emailChangeOperation = currentEmailChangeState?.operation ?? null;
+
+  const emailChangeFeedback = currentEmailChangeState?.feedback ?? null;
 
   /** Confirm the current session and load its user profile. */
   const loadSession = useCallback(async () => {
@@ -145,6 +187,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const identityChanged = observedSessionId !== nextSessionId;
 
       observedSessionId = nextSessionId;
+
+      if (!tokens || identityChanged) {
+        emailChangeInFlight.current = null;
+        setEmailChangeState(null);
+      }
 
       if (!tokens) {
         profileRequestVersion.current += 1;
@@ -318,6 +365,142 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [status, user, profileSession],
   );
 
+  /**
+   * Execute an email-change operation within the original authenticated
+   * session, retaining its progress and feedback across navigation.
+   */
+  const performEmailChange = useCallback(
+    async (operation: EmailChangeOperation, execute: () => Promise<string>): Promise<void> => {
+      if (
+        status !== "authenticated" ||
+        !user ||
+        !profileSession ||
+        profileSession.requestVersion !== profileRequestVersion.current ||
+        getTokens()?.sessionId !== profileSession.sessionId
+      ) {
+        throw new SessionExpiredError();
+      }
+
+      const sessionId = profileSession.sessionId;
+
+      if (emailChangeInFlight.current?.sessionId === sessionId) {
+        throw new BackendError(0, "EMAIL_CHANGE_PENDING", "An email-change operation is already in progress.");
+      }
+
+      const pending: EmailChangeState = {
+        sessionId,
+        operation,
+        feedback: null,
+      };
+
+      emailChangeInFlight.current = pending;
+      setEmailChangeState(pending);
+
+      try {
+        const message = await execute();
+
+        if (getTokens()?.sessionId !== sessionId || emailChangeInFlight.current !== pending) {
+          throw new SessionExpiredError();
+        }
+
+        setEmailChangeState({
+          sessionId,
+          operation: null,
+          feedback: {
+            kind: "success",
+            message,
+          },
+        });
+      } catch (error) {
+        // Never display an old operation's error in a replacement session.
+        if (getTokens()?.sessionId === sessionId && emailChangeInFlight.current === pending) {
+          let message = "Something went wrong. Please try again.";
+          let code: string | undefined;
+
+          if (error instanceof BackendError) {
+            code = error.code;
+            message = error.message;
+
+            // The server may have completed part or all of the operation
+            // before the failure occurred.
+            if (
+              error.code !== "EMAIL_DELIVERY_UNAVAILABLE" &&
+              (error.status === 0 || error.status === 401 || error.status >= 500)
+            ) {
+              message =
+                operation === "request"
+                  ? "We could not confirm whether the verification email was sent. Check your inbox before trying again."
+                  : "We could not confirm whether the email-change request was cancelled. Please try again.";
+            }
+          }
+
+          setEmailChangeState({
+            sessionId,
+            operation: null,
+            feedback: {
+              kind: "error",
+              message,
+              code,
+            },
+          });
+        }
+
+        throw error;
+      } finally {
+        if (emailChangeInFlight.current === pending) {
+          emailChangeInFlight.current = null;
+        }
+      }
+    },
+    [status, user, profileSession],
+  );
+
+  /** Request verification without changing the current login identity. */
+  const requestEmailChange = useCallback(
+    async (email: string, currentPassword: string): Promise<void> => {
+      await performEmailChange("request", async () => {
+        const response = await requestMyEmailChange(email, currentPassword);
+
+        if (
+          response?.message !== "Email-change verification has been sent." &&
+          response?.message !== "Email address is unchanged."
+        ) {
+          throw new BackendError(
+            0,
+            "INVALID_EMAIL_CHANGE_RESPONSE",
+            "The server returned an unexpected email-change response.",
+          );
+        }
+
+        return response.message;
+      });
+    },
+    [performEmailChange],
+  );
+
+  /** Cancel outstanding email-change verification requests. */
+  const cancelEmailChange = useCallback(async (): Promise<void> => {
+    await performEmailChange("cancel", async () => {
+      await cancelMyEmailChange();
+
+      return "Outstanding email-change requests have been cancelled.";
+    });
+  }, [performEmailChange]);
+
+  /** Clear feedback without interrupting an active operation. */
+  const clearEmailChangeFeedback = useCallback(() => {
+    setEmailChangeState((state) => {
+      if (!state || state.operation !== null || !state.feedback) {
+        return state;
+      }
+
+      return {
+        ...state,
+        feedback: null,
+      };
+    });
+  }, []);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       status,
@@ -331,6 +514,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       updateProfile,
       passwordChanging,
       changePassword,
+      emailChangeOperation,
+      emailChangeFeedback,
+      requestEmailChange,
+      cancelEmailChange,
+      clearEmailChangeFeedback,
     }),
     [
       status,
@@ -344,6 +532,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       updateProfile,
       passwordChanging,
       changePassword,
+      emailChangeOperation,
+      emailChangeFeedback,
+      requestEmailChange,
+      cancelEmailChange,
+      clearEmailChangeFeedback,
     ],
   );
 

@@ -1,5 +1,6 @@
 import { createHashRouter, Navigate } from "react-router";
 import { App } from "./App";
+import { captureEmailChangeLink } from "./auth/emailChangeLink";
 import { GuestOnly, RequireAuth, RequirePermission } from "./auth/guards";
 import { HelpPage } from "./pages/HelpPage";
 import { LoginPage } from "./pages/LoginPage";
@@ -13,8 +14,10 @@ import { UserDetailsTab } from "./pages/users/UserDetailsTab";
 import { UserLayout } from "./pages/users/UserLayout";
 import { UserSessionsTab } from "./pages/users/UserSessionsTab";
 import { UsersListPage } from "./pages/users/UsersListPage";
+import { VerifyEmailChangePage } from "./pages/VerifyEmailChangePage";
 import { WorkbenchPage } from "./pages/WorkbenchPage";
 
+captureEmailChangeLink();
 /**
  * Hash routing (#/profile): works from file://, any static host and Tauri without server rewrites.
  *
@@ -25,6 +28,10 @@ import { WorkbenchPage } from "./pages/WorkbenchPage";
  *                                   also need the users.manage permission (else: home)
  */
 export const router = createHashRouter([
+  {
+    path: "/verify-email-change",
+    element: <VerifyEmailChangePage />,
+  },
   {
     element: <GuestOnly />,
     children: [
