@@ -57,6 +57,10 @@ export default (_env, argv) => {
             to: "/index.html",
           },
           {
+            from: /^\/reset-password$/,
+            to: "/index.html",
+          },
+          {
             from: /./,
             to: ({ request }) => request.url,
           },

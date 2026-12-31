@@ -5,9 +5,7 @@ import { Button } from "../../components/forms/Button";
 import { Field } from "../../components/forms/Field";
 import { Section } from "../../components/Section";
 import { errorMessage } from "../../lib/format";
-
-const MIN_PASSWORD_LENGTH = 15;
-const MAX_PASSWORD_LENGTH = 64;
+import { validateNewPassword } from "../../lib/passwordValidation";
 
 export function ChangePasswordPanel() {
   const { changePassword, passwordChanging } = useAuth();
@@ -41,22 +39,15 @@ export function ChangePasswordPanel() {
       return;
     }
 
-    // Match the server's Unicode normalization and length policy.
-    const normalizedPassword = newPassword.normalize("NFC");
-    const passwordLength = Array.from(normalizedPassword).length;
+    const validationError = validateNewPassword(newPassword, confirmation);
 
-    if (passwordLength < MIN_PASSWORD_LENGTH) {
-      setNewPasswordError("Password must contain at least 15 characters.");
-      return;
-    }
+    if (validationError) {
+      if (validationError.field === "password") {
+        setNewPasswordError(validationError.message);
+      } else {
+        setConfirmationError(validationError.message);
+      }
 
-    if (passwordLength > MAX_PASSWORD_LENGTH) {
-      setNewPasswordError("Password must not exceed 64 characters.");
-      return;
-    }
-
-    if (normalizedPassword !== confirmation.normalize("NFC")) {
-      setConfirmationError("New passwords don't match.");
       return;
     }
 
