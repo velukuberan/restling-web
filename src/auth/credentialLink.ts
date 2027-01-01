@@ -4,19 +4,21 @@
  * Keep credentials isolated by purpose so that one workflow
  * cannot accidentally consume another workflow's credential.
  */
-export type CredentialPurpose = "email-change" | "password-reset";
+export type CredentialPurpose = "email-change" | "password-reset" | "account-activation";
 
 const credentialPaths: Record<CredentialPurpose, string> = {
   "email-change": "/verify-email-change",
   "password-reset": "/reset-password",
+  "account-activation": "/activate",
 };
 
 const credentials: Record<CredentialPurpose, string | null> = {
   "email-change": null,
   "password-reset": null,
+  "account-activation": null,
 };
 
-const credentialPurposes: CredentialPurpose[] = ["email-change", "password-reset"];
+const credentialPurposes: CredentialPurpose[] = ["email-change", "password-reset", "account-activation"];
 
 /**
  * Capture a credential from a direct browser-facing link.

@@ -50,7 +50,7 @@ export function RequireAuth() {
 }
 
 /**
- * Login/register are pointless once signed in: send those users into the app,
+ * Guest-only pages are unnecessary once signed in: send those users into the app,
  * back to the page RequireAuth sent them from (if any). This is also what moves
  * the user on after a successful sign-in.
  */

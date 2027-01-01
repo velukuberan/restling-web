@@ -84,14 +84,7 @@ export function LoginPage() {
     <AuthLayout
       title="Sign in to API Console"
       subtitle="Welcome back"
-      footer={
-        <>
-          No account?{" "}
-          <Link to="/register" className="text-accent hover:underline">
-            Create one
-          </Link>
-        </>
-      }
+      footer="Need an account? Contact your administrator."
     >
       <form onSubmit={onSubmit} noValidate className="space-y-4">
         <Field
