@@ -149,3 +149,19 @@ export async function resetPassword(token: string, newPassword: string): Promise
     },
   });
 }
+
+/** Matches ActivateUserResponse in the server's API. */
+export type ActivateAccountResponse = {
+  message: string;
+};
+
+/** Activate a pending account using a one-time credential. */
+export async function activateAccount(token: string, password: string): Promise<ActivateAccountResponse> {
+  return request<ActivateAccountResponse>("/api/v1/auth/activate", {
+    method: "POST",
+    body: {
+      token,
+      password,
+    },
+  });
+}

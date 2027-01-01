@@ -1,26 +1,68 @@
-import { Link, NavLink, Outlet, useOutletContext, useParams } from "react-router";
+import { Link, NavLink, Outlet, useMatch, useOutletContext, useParams } from "react-router";
 import { initials } from "../../auth/AuthContext";
 import { getUser } from "../../backend/admin";
 import { BackendError } from "../../backend/client";
 import type { UserDetail } from "../../backend/users";
+import { Button } from "../../components/forms/Button";
 import { useAsync } from "../../hooks/useAsync";
 import { errorMessage } from "../../lib/format";
+import { PendingInvitationPanel } from "./PendingInvitationPanel";
 import { roleLabel, UserStatusBadge } from "./userDisplay";
 
 /** What the tabs get from this layout. */
-type UserContext = { user: UserDetail };
+type UserContext = {
+  user: UserDetail;
+  reloadUser: () => void;
+  userLoading: boolean;
+};
 
 /** For the tabs: the user this page is about. */
 export const useViewedUser = (): UserDetail => useOutletContext<UserContext>().user;
 
-/** A user's page for admins: header + Details/Sessions tabs (each its own route). */
+/** Access the viewed user and its reload controls. */
+export const useViewedUserContext = (): UserContext => useOutletContext<UserContext>();
+
+/**
+ * A user's page for administrators.
+ *
+ * Key the layout by user ID so that changing the target
+ * user cannot retain the previous user's component state.
+ */
 export function UserLayout() {
   const { userId = "" } = useParams();
-  const { data: user, error, loading } = useAsync(() => getUser(userId), [userId]);
+
+  return <UserLayoutContent key={userId} userId={userId} />;
+}
+
+function UserLayoutContent({ userId }: { userId: string }) {
+  const { data: user, error, loading, reload } = useAsync(() => getUser(userId), [userId]);
+
+  /**
+   * Preserve previously loaded details only when refreshing
+   * the same user fails because of a transient backend error.
+   */
+  const refreshFailed =
+    Boolean(user) &&
+    error instanceof BackendError &&
+    (error.code === "NETWORK_ERROR" || (error.status >= 500 && error.status < 600));
+
+  const detailsActive =
+    useMatch({
+      path: "/users/:userId",
+      end: true,
+    }) !== null;
 
   const tabs = [
-    { to: `/users/${userId}`, label: "Details", end: true },
-    { to: `/users/${userId}/sessions`, label: "Sessions", end: false },
+    {
+      to: `/users/${userId}`,
+      label: "Details",
+      end: true,
+    },
+    {
+      to: `/users/${userId}/sessions`,
+      label: "Sessions",
+      end: false,
+    },
   ];
 
   return (
@@ -35,9 +77,10 @@ export function UserLayout() {
         ) : error instanceof BackendError && error.status === 404 ? (
           <div className="rounded-xl border border-dashed border-line-strong bg-surface p-10 text-center">
             <p className="font-medium">User not found</p>
+
             <p className="text-fg-subtle">It may have been removed, or the link is wrong.</p>
           </div>
-        ) : error || !user ? (
+        ) : !user || (error && !refreshFailed) ? (
           <p role="alert" className="text-xs text-err">
             {errorMessage(error)}
           </p>
@@ -47,17 +90,33 @@ export function UserLayout() {
               <div className="grid size-14 shrink-0 place-items-center rounded-full bg-put text-lg font-semibold text-white">
                 {initials(user.display_name)}
               </div>
+
               <div className="min-w-0 flex-1">
                 <h1 className="flex items-center gap-2 text-lg font-semibold">
                   <span className="truncate">{user.display_name}</span>
+
                   <UserStatusBadge status={user.status} />
                 </h1>
+
                 <p className="truncate text-fg-subtle">
                   {user.email} · {roleLabel(user.system_role)}
                   {user.job_title && ` · ${user.job_title}`}
                 </p>
               </div>
             </div>
+
+            {refreshFailed && (
+              <div className="space-y-3 rounded-md border border-line bg-surface-2 p-3">
+                <p role="alert" className="text-warn">
+                  Account details could not be refreshed. The displayed information may be outdated. Refresh the account
+                  details before performing further invitation operations.
+                </p>
+
+                <Button variant="secondary" disabled={loading} onClick={reload}>
+                  Refresh account details
+                </Button>
+              </div>
+            )}
 
             <nav aria-label="User" className="flex gap-1 border-b border-line">
               {tabs.map(({ to, label, end }) => (
@@ -72,7 +131,25 @@ export function UserLayout() {
               ))}
             </nav>
 
-            <Outlet context={{ user } satisfies UserContext} />
+            <Outlet
+              context={
+                {
+                  user,
+                  reloadUser: reload,
+                  userLoading: loading,
+                } satisfies UserContext
+              }
+            />
+
+            {user.status === "pending" && (
+              <PendingInvitationPanel
+                user={user}
+                userLoading={loading}
+                userRefreshFailed={refreshFailed}
+                reloadUser={reload}
+                visible={detailsActive}
+              />
+            )}
           </>
         )}
       </div>

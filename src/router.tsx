@@ -2,13 +2,13 @@ import { createHashRouter, Navigate } from "react-router";
 import { App } from "./App";
 import { captureCredentialLink } from "./auth/credentialLink";
 import { GuestOnly, RequireAuth, RequirePermission } from "./auth/guards";
+import { ActivateAccountPage } from "./pages/ActivateAccountPage";
 import { ForgotPasswordPage } from "./pages/ForgotPasswordPage";
 import { HelpPage } from "./pages/HelpPage";
 import { LoginPage } from "./pages/LoginPage";
 import { AccountTab } from "./pages/profile/AccountTab";
 import { ProfileLayout } from "./pages/profile/ProfileLayout";
 import { SessionsTab } from "./pages/profile/SessionsTab";
-import { RegisterPage } from "./pages/RegisterPage";
 import { ResetPasswordPage } from "./pages/ResetPasswordPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { NewUserPage } from "./pages/users/NewUserPage";
@@ -23,7 +23,7 @@ captureCredentialLink();
 /**
  * Hash routing (#/profile): works from file://, any static host and Tauri without server rewrites.
  *
- *   /login, /register               full-screen, signed-out only
+ *   /login, /forgot-password        full-screen, signed-out only
  *   /, /profile, /profile/sessions, /settings, /help
  *                                   inside the app shell (App), signed-in only
  *   /users, /users/new, /users/:userId[/sessions]
@@ -39,10 +39,13 @@ export const router = createHashRouter([
     element: <ResetPasswordPage />,
   },
   {
+    path: "/activate",
+    element: <ActivateAccountPage />,
+  },
+  {
     element: <GuestOnly />,
     children: [
       { path: "/login", element: <LoginPage /> },
-      { path: "/register", element: <RegisterPage /> },
       { path: "/forgot-password", element: <ForgotPasswordPage /> },
     ],
   },

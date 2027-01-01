@@ -8,7 +8,7 @@ type Props = {
   footer: ReactNode;
 };
 
-/** Full-screen centred card shared by the login and register pages (no app shell). */
+/** Full-screen centred card shared by authentication workflows (no app shell). */
 export function AuthLayout({ title, subtitle, children, footer }: Props) {
   return (
     <div className="relative grid min-h-dvh place-items-center bg-canvas p-4">

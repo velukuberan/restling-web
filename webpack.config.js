@@ -61,6 +61,10 @@ export default (_env, argv) => {
             to: "/index.html",
           },
           {
+            from: /^\/activate$/,
+            to: "/index.html",
+          },
+          {
             from: /./,
             to: ({ request }) => request.url,
           },
