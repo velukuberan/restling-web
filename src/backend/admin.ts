@@ -1,6 +1,6 @@
 /** Administrator-only calls (users.manage). The server enforces it too: others get 403. */
 import { authRequest } from "./session";
-import type { Pagination, SessionStatus, SessionsPage, UserDetail } from "./users";
+import type { Pagination, ProfileChanges, SessionStatus, SessionsPage, UserDetail } from "./users";
 
 export type UserStatus = "pending" | "active" | "suspended";
 
@@ -162,4 +162,29 @@ export function isInvitationDetail(value: unknown): value is UserInvitationDetai
   }
 
   return false;
+}
+
+/** Update a user's permitted profile fields as an administrator. */
+export async function updateUserProfile(userId: string, changes: Partial<ProfileChanges>): Promise<UserDetail> {
+  const { data } = await authRequest<{ data: UserDetail }>(`/api/v1/users/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    body: changes,
+    retryOnUnauthorized: false,
+  });
+
+  return data;
+}
+
+/** Immediately change a user's login email as an administrator. */
+export async function changeUserEmail(userId: string, email: string, currentPassword: string): Promise<UserDetail> {
+  const { data } = await authRequest<{ data: UserDetail }>(`/api/v1/users/${encodeURIComponent(userId)}/email`, {
+    method: "PATCH",
+    body: {
+      email,
+      current_password: currentPassword,
+    },
+    retryOnUnauthorized: false,
+  });
+
+  return data;
 }
