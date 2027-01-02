@@ -1,11 +1,14 @@
+import { useEffect } from "react";
 import { Link, NavLink, Outlet, useMatch, useOutletContext, useParams } from "react-router";
-import { initials } from "../../auth/AuthContext";
+import { initials, useAuth } from "../../auth/AuthContext";
 import { getUser } from "../../backend/admin";
 import { BackendError } from "../../backend/client";
 import type { UserDetail } from "../../backend/users";
 import { Button } from "../../components/forms/Button";
 import { useAsync } from "../../hooks/useAsync";
 import { errorMessage } from "../../lib/format";
+import { AdminEmailPanel } from "./AdminEmailPanel";
+import { AdminProfilePanel } from "./AdminProfilePanel";
 import { PendingInvitationPanel } from "./PendingInvitationPanel";
 import { roleLabel, UserStatusBadge } from "./userDisplay";
 
@@ -36,6 +39,14 @@ export function UserLayout() {
 
 function UserLayoutContent({ userId }: { userId: string }) {
   const { data: user, error, loading, reload } = useAsync(() => getUser(userId), [userId]);
+
+  const { syncProfileDetails } = useAuth();
+
+  useEffect(() => {
+    if (user && !loading && !error) {
+      syncProfileDetails(user);
+    }
+  }, [user, loading, error, syncProfileDetails]);
 
   /**
    * Preserve previously loaded details only when refreshing
@@ -109,7 +120,7 @@ function UserLayoutContent({ userId }: { userId: string }) {
               <div className="space-y-3 rounded-md border border-line bg-surface-2 p-3">
                 <p role="alert" className="text-warn">
                   Account details could not be refreshed. The displayed information may be outdated. Refresh the account
-                  details before performing further invitation operations.
+                  details before performing further account changes.
                 </p>
 
                 <Button variant="secondary" disabled={loading} onClick={reload}>
@@ -131,6 +142,18 @@ function UserLayoutContent({ userId }: { userId: string }) {
               ))}
             </nav>
 
+            <AdminProfilePanel
+              user={user}
+              userLoading={loading}
+              userRefreshFailed={refreshFailed}
+              visible={detailsActive}
+              reloadUser={reload}
+              onUpdated={(updated) => {
+                syncProfileDetails(updated);
+                reload();
+              }}
+            />
+
             <Outlet
               context={
                 {
@@ -140,6 +163,16 @@ function UserLayoutContent({ userId }: { userId: string }) {
                 } satisfies UserContext
               }
             />
+
+            {(user.status === "active" || user.status === "suspended") && (
+              <AdminEmailPanel
+                user={user}
+                userLoading={loading}
+                userRefreshFailed={refreshFailed}
+                visible={detailsActive}
+                reloadUser={reload}
+              />
+            )}
 
             {user.status === "pending" && (
               <PendingInvitationPanel

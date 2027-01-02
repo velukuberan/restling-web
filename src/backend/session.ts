@@ -329,6 +329,24 @@ export async function endSession(): Promise<void> {
 }
 
 /**
+ * Clear a session that the server has already revoked.
+ *
+ * Never clear a replacement session established by
+ * another browser tab while an operation was in progress.
+ */
+export async function clearRevokedSession(sessionId: string): Promise<void> {
+  await withSessionLock(async () => {
+    const stored = syncFromStorage();
+
+    if (stored?.sessionId !== sessionId) {
+      return;
+    }
+
+    clearSession("expired");
+  });
+}
+
+/**
  * Change the password while holding the session lock.
  *
  * A successful password change revokes every server session,

@@ -69,6 +69,7 @@ type AuthContextValue = {
 
   pendingProfileChanges: ProfileChanges | null;
   updateProfile: (changes: ProfileChanges) => Promise<User>;
+  syncProfileDetails: (updated: UserDetail) => void;
 
   passwordChanging: boolean;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
@@ -328,6 +329,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   /**
+   * Synchronize the authenticated user's editable profile details
+   * using a confirmed server response.
+   *
+   * Never replace another account's identity or apply a response
+   * belonging to a previous authenticated session.
+   */
+  const syncProfileDetails = useCallback(
+    (updated: UserDetail): void => {
+      if (
+        status !== "authenticated" ||
+        !profileSession ||
+        profileSession.requestVersion !== profileRequestVersion.current ||
+        getTokens()?.sessionId !== profileSession.sessionId
+      ) {
+        return;
+      }
+
+      setUser((current) => {
+        if (!current || current.id !== updated.id) {
+          return current;
+        }
+
+        // Do not replace newer profile information with an older response.
+        if (Date.parse(updated.updated_at) < Date.parse(current.updated_at)) {
+          return current;
+        }
+
+        if (
+          current.display_name === updated.display_name &&
+          current.job_title === updated.job_title &&
+          current.updated_at === updated.updated_at
+        ) {
+          return current;
+        }
+
+        return {
+          ...current,
+          display_name: updated.display_name,
+          job_title: updated.job_title,
+          updated_at: updated.updated_at,
+        };
+      });
+    },
+    [status, profileSession],
+  );
+
+  /**
    * Change the authenticated user's password without allowing
    * navigation to reset the pending operation.
    */
@@ -512,6 +560,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       retry,
       pendingProfileChanges,
       updateProfile,
+      syncProfileDetails,
       passwordChanging,
       changePassword,
       emailChangeOperation,
@@ -530,6 +579,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       retry,
       pendingProfileChanges,
       updateProfile,
+      syncProfileDetails,
       passwordChanging,
       changePassword,
       emailChangeOperation,
